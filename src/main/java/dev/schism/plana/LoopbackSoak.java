@@ -64,7 +64,8 @@ final class LoopbackSoak {
     private Task target;
     private long initializedAt, started, switchedAt, motionSince, lastDirection, lastSeen;
     private int phase, switches, ticks, guestTicks, hostTicks, cleanupTicks, hostEntity, guestEntity;
-    private boolean readingGui, guiDone, attackDown, done, motion, backwards;
+    private boolean readingGui, guiDone, attackDown, done, motion, backwards, loggedTerrain;
+    private long lastGrounded;
     private double direction;
     private PathGuide.Way route;
     private Vec3 anchor;
@@ -191,11 +192,20 @@ final class LoopbackSoak {
             guiDone = true;
         }
         if (guiDone && offset >= secs(1.65) && offset < secs(15.10)) {
-            if (now - lastDirection >= secs(0.32) || route == null) {
+            if (actor.player.onGround()) lastGrounded = now;
+            boolean recentSafeJump = route != null && !actor.player.onGround() && now - lastGrounded < secs(0.45);
+            if (!recentSafeJump && (now - lastDirection >= secs(0.22) || route == null)) {
                 route = PathGuide.choose(actor, anchor, observer.player.position(), backwards, direction);
                 lastDirection = now;
             }
-            if (route == null) releaseMotion(host, now);
+            if (route == null) {
+                if (!loggedTerrain) {
+                    PlanA.LOG.info("[PLAN A] LOOPBACK No safe path for {} near {} ({}); refusing blind movement",
+                        actor.player.getGameProfile().name(), actor.player.position(), PathGuide.neighborhood(actor));
+                    loggedTerrain = true;
+                }
+                releaseMotion(host, now);
+            }
             else {
                 if (!motion) {
                     motion = true;
@@ -221,6 +231,8 @@ final class LoopbackSoak {
             require(host.player.tickCount - hostTicks > 4000 && peer.ticks - guestTicks > 4000, "insufficient game ticks");
             require(hostStats.hud >= 7 && guestStats.hud >= 7 && hostStats.items >= 7 && guestStats.items >= 7,
                 "incomplete UI verification");
+            PlanA.LOG.info("[PLAN A] LOOPBACK PRESENCE OK: seconds={} switches={} hostTicks={} guestTicks={} A1={} A2={}",
+                (now - started) / 1e9, switches, host.player.tickCount - hostTicks, peer.ticks - guestTicks, hostStats, guestStats);
             require(movementPassed(hostStats) && movementPassed(guestStats),
                 "movement thresholds not met: " + hostStats + " / " + guestStats);
             PlanA.LOG.info("[PLAN A] LOOPBACK SOAK OK: seconds={} switches={} hostTicks={} guestTicks={} {} {} {} {} finalA={} finalB={}",
@@ -252,7 +264,8 @@ final class LoopbackSoak {
     }
 
     private void prepareRound(Minecraft host, boolean guest, long now) {
-        readingGui = guiDone = false;
+        readingGui = guiDone = loggedTerrain = false;
+        lastGrounded = now;
         backwards = (switches % 4) >= 2;
         route = null;
         lastDirection = now - secs(1);
@@ -288,6 +301,9 @@ final class LoopbackSoak {
     }
 
     private static boolean safeSurface(Minecraft actor, Minecraft observer, BlockPos pos, BlockState state) {
+        var respawn = actor.level.getRespawnData();
+        if (respawn == null || respawn.dimension() != actor.level.dimension()
+                || pos.closerThan(respawn.pos(), 18)) return false;
         if (!(state.is(Blocks.SNOW) || state.is(Blocks.SHORT_GRASS) || state.is(Blocks.FERN)
                 || state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.DIRT))) return false;
         if (!observer.level.hasChunkAt(pos) || !observer.level.getBlockState(pos).is(state.getBlock())) return false;
