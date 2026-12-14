@@ -1,6 +1,6 @@
 plugins { id 'net.fabricmc.fabric-loom' version '1.17.21' }
 group = 'dev.schism'
-version = '0.2.0+26.3'
+version = '0.3.0+26.3'
 repositories { mavenCentral() }
 dependencies {
     minecraft 'com.mojang:minecraft:26.3'
@@ -16,7 +16,13 @@ loom {
         client {
             client()
             runDir 'run'
-            if (project.hasProperty('smoke')) {
+            if (project.hasProperty('loopback')) {
+                runDir 'run-loopback'
+                vmArg '-Dschism.planA.loopback=true'
+                vmArg '-Dschism.planA.loopbackTest=true'
+                vmArg '-Xmx1792m'
+                programArgs '--username', 'SchismA1', '--width', '704', '--height', '416', '--offlineDeveloperMode'
+            } else if (project.hasProperty('smoke')) {
                 runDir 'run-smoke'
                 vmArg '-Dschism.planA.smoke=true'
                 vmArg '-Xmx2048m'
@@ -27,12 +33,14 @@ loom {
 }
 
 // A fresh, quiet dev run. Never write options in a regular player profile.
-if (project.hasProperty('smoke')) {
+if (project.hasProperty('smoke') || project.hasProperty('loopback')) {
+    def dedicated = project.hasProperty('loopback')
+    def runFolder = dedicated ? 'run-loopback' : 'run-smoke'
     tasks.named('runClient') {
         def startedMs = 0L
         doFirst {
             startedMs = System.currentTimeMillis()
-            File prefs = project.file('run-smoke/options.txt')
+            File prefs = project.file(runFolder + '/options.txt')
             prefs.parentFile.mkdirs()
             if (!prefs.exists()) prefs.setText('''version:5023
 fullscreen:false
@@ -41,17 +49,18 @@ pauseOnLostFocus:false
 soundCategory_master:0.0
 renderDistance:3
 simulationDistance:5
-maxFps:60
+maxFps:35
 ''', 'UTF-8')
         }
         doLast {
-            File log = project.file('run-smoke/logs/latest.log')
+            File log = project.file(runFolder + '/logs/latest.log')
             if (!log.isFile() || log.lastModified() < startedMs)
                 throw new GradleException('Missing a fresh PLAN A game log')
             def lines = log.readLines('UTF-8').findAll { it.contains('[PLAN A]') }
-            if (!lines.any { it.contains('SOAK OK:') } || !lines.any { it.contains('PASS:') }
+            if (!lines.any { it.contains(dedicated ? 'LOOPBACK SOAK OK:' : 'SOAK OK:') }
+                    || !lines.any { it.contains(dedicated ? 'LOOPBACK PASS:' : 'PASS:') }
                     || lines.any { it.contains('FAIL') })
-                throw new GradleException('PLAN A runtime verification failed; see run-smoke/logs/latest.log')
+                throw new GradleException('PLAN A runtime verification failed; see ' + runFolder + '/logs/latest.log')
         }
     }
 }

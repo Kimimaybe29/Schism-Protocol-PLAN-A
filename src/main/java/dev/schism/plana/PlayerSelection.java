@@ -25,12 +25,12 @@ final class PlayerSelection extends Screen {
         int x = width / 2 - 90;
         int y = height / 2 - 30;
         if (manage) {
-            addRenderableWidget(Button.builder(Component.literal(PlanA.present() ? "Disconnect SchismGuest" : "Add SchismGuest"),
+            addRenderableWidget(Button.builder(Component.literal(PlanA.present() ? "Disconnect local guest" : "Add local guest"),
                 b -> { onClose(); PlanA.manage(host); }).bounds(x, y, 180, 20).build());
         } else {
             addRenderableWidget(Button.builder(Component.literal("Host (1)"),
                 b -> select(false)).bounds(x, y, 180, 20).build());
-            addRenderableWidget(Button.builder(Component.literal("SchismGuest (2)"),
+            addRenderableWidget(Button.builder(Component.literal("Guest (2)"),
                 b -> select(true)).bounds(x, y + 24, 180, 20).build());
         }
     }

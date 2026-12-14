@@ -20,6 +20,7 @@ public final class PlanA implements ClientModInitializer {
     private static boolean enabled, debugDown, debugSwitch;
     private static LocalPeer peer;
     private static Smoke smoke;
+    private static LoopbackSoak loopback;
 
     @Override public void onInitializeClient() {
         enabled = true;
@@ -28,7 +29,9 @@ public final class PlanA implements ClientModInitializer {
             smoke = new Smoke();
             smoke.register();
         }
-        LOG.info("[PLAN A] Fabric loaded. Ctrl+F6 manage, F6 select, Z cycle; smoke={}", smoke != null);
+        if (Loopback.test()) loopback = new LoopbackSoak();
+        LOG.info("[PLAN A] Fabric loaded. Ctrl+F6 manage, F6 select, Z cycle; smoke={}, loopback soak={}",
+            smoke != null, loopback != null);
     }
 
     static void message(Minecraft host, String text) {
@@ -48,10 +51,12 @@ public final class PlanA implements ClientModInitializer {
         if (!enabled) return;
         try {
             if (smoke != null) smoke.advance(host, peer);
+            if (loopback != null) loopback.advance(host, peer);
             if (peer == null) return;
             if (!LocalPeer.supported(host) || !peer.stillAttached() || !peer.connection.isConnected()) {
+                var details = peer.connection.getDisconnectionDetails();
                 stop();
-                message(host, "Guest disconnected");
+                message(host, "Guest disconnected: " + (details == null ? "connection closed" : details.reason().getString()));
                 return;
             }
             boolean ready = peer.ready();
@@ -61,6 +66,7 @@ public final class PlanA implements ClientModInitializer {
             LOG.error("[PLAN A] Local guest failed", e);
             stop();
             if (smoke != null) smoke.fail(host, e.toString());
+            else if (loopback != null) loopback.fail(host, e.toString());
             else message(host, "Guest failed; see latest.log");
         }
     }
@@ -104,7 +110,7 @@ public final class PlanA implements ClientModInitializer {
         if (peer != null) {
             stop();
             message(host, "Guest removed.");
-        } else if (!LocalPeer.supported(host)) message(host, "Open an unpublished singleplayer world first.");
+        } else if (!LocalPeer.supported(host)) message(host, "Open an unpublished singleplayer world or authorized loopback session first.");
         else {
             try { start(host); }
             catch (Exception | LinkageError e) {
@@ -171,6 +177,11 @@ public final class PlanA implements ClientModInitializer {
 
     public static void updateHudProof(Minecraft owner, Hud hud) {
         if (smoke != null && owner.player != null) smoke.drawn(owner, hud);
+        if (loopback != null && owner.player != null) loopback.drawn(owner, hud);
+    }
+
+    public static void blockUpdate(Minecraft receiver, net.minecraft.core.BlockPos at, net.minecraft.world.level.block.state.BlockState state) {
+        if (loopback != null) loopback.blockUpdate(receiver, at, state);
     }
 
     public static void turn(LocalPlayer hostPlayer, double dx, double dy) {

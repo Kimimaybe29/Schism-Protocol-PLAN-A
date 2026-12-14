@@ -19,6 +19,8 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.server.network.EventLoopGroupHolder;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundClientTickEndPacket;
 import net.minecraft.network.protocol.login.ServerboundHelloPacket;
@@ -27,6 +29,8 @@ import net.minecraft.network.protocol.login.ServerboundHelloPacket;
 final class LocalPeer implements AutoCloseable {
     static final GameProfile PROFILE = UUIDUtil.createOfflineProfile("SchismGuest");
     final Minecraft host;
+    final GameProfile profile;
+    final boolean tcpLoopback;
     final Minecraft game;
     final Connection connection;
     private final ClientInput neutral = new ClientInput();
@@ -42,30 +46,42 @@ final class LocalPeer implements AutoCloseable {
     int ticks;
 
     LocalPeer(Minecraft display) throws ReflectiveOperationException {
-        if (!supported(display)) throw new IllegalStateException("Requires a private, unpublished singleplayer world");
+        if (!supported(display)) throw new IllegalStateException("Requires a private world or explicitly enabled loopback");
         host = display;
+        tcpLoopback = Loopback.host(display);
+        profile = tcpLoopback ? Loopback.GUEST : PROFILE;
         originalPlayer = host.player;
         originalLevel = host.level;
-        var user = new User(PROFILE.name(), PROFILE.id(), "local", Optional.empty(), Optional.empty());
+        var user = new User(profile.name(), profile.id(), "", Optional.empty(), Optional.empty());
         game = Minecraft.class.getConstructor(Minecraft.class, User.class).newInstance(host, user);
         keyboard = new KeyboardInput(host.options);
         if (game == host || game.getClass() != host.getClass() || game.packetProcessor() == host.packetProcessor()
                 || game.level != null || game.player != null || game.gui == host.gui || game.getWindow() != host.getWindow()
-                || !game.getGameProfile().id().equals(PROFILE.id())) {
+                || !game.getGameProfile().id().equals(profile.id())) {
             game.levelRenderer.close();
             throw new IllegalStateException("Secondary Minecraft identity/ownership check failed");
         }
-        // Reuse the address of vanilla's existing in-memory listener. Never opens a TCP socket.
         var address = host.player.connection.getConnection().getRemoteAddress();
         Connection opened = null;
         try {
-            opened = Connection.connectToLocalServer(address);
+            if (!tcpLoopback) opened = Connection.connectToLocalServer(address);
+            else {
+                if (!Loopback.endpoint(address)) throw new IllegalStateException("Not the authorized loopback endpoint");
+                opened = new Connection(PacketFlow.CLIENTBOUND);
+                var attempt = Connection.connect(Loopback.address(), EventLoopGroupHolder.remote(false), opened);
+                if (!attempt.awaitUninterruptibly(2000) || !attempt.isSuccess()) {
+                    attempt.cancel(false);
+                    attempt.channel().close();
+                    throw new IllegalStateException("Could not connect to " + Loopback.ADDRESS, attempt.cause());
+                }
+            }
             connection = opened;
             Scope.run(game, () -> {
-                var login = new ClientHandshakePacketListenerImpl(connection, game, null, null, false, null,
-                    ignored -> {}, new LevelLoadTracker(), null);
-                connection.initiateServerboundPlayConnection(address.toString(), 0, login);
-                connection.send(new ServerboundHelloPacket(PROFILE.name(), PROFILE.id()));
+                var login = new ClientHandshakePacketListenerImpl(connection, game, tcpLoopback ? Loopback.data() : null,
+                    null, false, null, ignored -> {}, new LevelLoadTracker(), null);
+                connection.initiateServerboundPlayConnection(tcpLoopback ? Loopback.IP : address.toString(),
+                    tcpLoopback ? Loopback.PORT : 0, login);
+                connection.send(new ServerboundHelloPacket(profile.name(), profile.id()));
             });
         } catch (Throwable e) {
             if (opened != null) opened.disconnect(Component.literal("PLAN A failed to start"));
@@ -77,9 +93,10 @@ final class LocalPeer implements AutoCloseable {
 
     static boolean supported(Minecraft display) {
         var server = display.getSingleplayerServer();
-        return server != null && !server.isPublished() && display.player != null && display.level != null
+        if (display.player == null || display.level == null) return false;
+        return Loopback.host(display) || (server != null && !server.isPublished()
             && display.player.connection.getConnection().isMemoryConnection()
-            && !PROFILE.name().equalsIgnoreCase(display.getUser().getName());
+            && !PROFILE.name().equalsIgnoreCase(display.getUser().getName()));
     }
 
     boolean ready() {
@@ -93,7 +110,7 @@ final class LocalPeer implements AutoCloseable {
     Entity observer() {
         if (!ready() || !stillAttached()) return null;
         var replica = host.level.getEntity(game.player.getId());
-        return replica != null && !replica.isRemoved() && PROFILE.id().equals(replica.getUUID()) ? replica : null;
+        return replica != null && !replica.isRemoved() && profile.id().equals(replica.getUUID()) ? replica : null;
     }
 
     void tick() {
