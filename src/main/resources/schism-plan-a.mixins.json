@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.schism.plana.mixin",
+  "plugin": "dev.schism.plana.SecondaryConstructor",
+  "client": ["MinecraftHooks", "GuiHooks", "RenderStateAccess", "EventLoopAccess"],
+  "injectors": {"defaultRequire": 1}
+}

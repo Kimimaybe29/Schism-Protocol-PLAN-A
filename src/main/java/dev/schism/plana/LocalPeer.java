@@ -1,0 +1,145 @@
+package dev.schism.plana;
+
+import com.mojang.authlib.GameProfile;
+import dev.schism.plana.mixin.EventLoopAccess;
+import java.util.Optional;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.User;
+import net.minecraft.client.multiplayer.ClientHandshakePacketListenerImpl;
+import net.minecraft.client.multiplayer.LevelLoadTracker;
+import net.minecraft.client.player.ClientInput;
+import net.minecraft.client.player.KeyboardInput;
+import net.minecraft.core.UUIDUtil;
+import net.minecraft.network.Connection;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerboundClientTickEndPacket;
+import net.minecraft.network.protocol.login.ServerboundHelloPacket;
+
+/** Two clients, one game thread. Only the host owns the integrated server and SDL surface. */
+final class LocalPeer implements AutoCloseable {
+    static final GameProfile PROFILE = UUIDUtil.createOfflineProfile("SchismGuest");
+    final Minecraft host;
+    final Minecraft game;
+    final Connection connection;
+    private final ClientInput neutral = new ClientInput();
+    private final KeyboardInput keyboard;
+    private ClientInput savedInput;
+    private boolean ownsMovement;
+    private boolean closed;
+    int ticks;
+
+    LocalPeer(Minecraft display) throws ReflectiveOperationException {
+        if (!supported(display)) throw new IllegalStateException("Requires a private, unpublished singleplayer world");
+        host = display;
+        var user = new User(PROFILE.name(), PROFILE.id(), "local", Optional.empty(), Optional.empty());
+        game = Minecraft.class.getConstructor(Minecraft.class, User.class).newInstance(host, user);
+        keyboard = new KeyboardInput(host.options);
+        if (game == host || game.getClass() != host.getClass() || game.packetProcessor() == host.packetProcessor()
+                || game.level != null || game.player != null || game.gui == host.gui || game.getWindow() != host.getWindow()
+                || !game.getGameProfile().id().equals(PROFILE.id())) {
+            game.levelRenderer.close();
+            throw new IllegalStateException("Secondary Minecraft identity/ownership check failed");
+        }
+        // Reuse the address of vanilla's existing in-memory listener. Never opens a TCP socket.
+        var address = host.player.connection.getConnection().getRemoteAddress();
+        Connection opened = null;
+        try {
+            opened = Connection.connectToLocalServer(address);
+            connection = opened;
+            Scope.run(game, () -> {
+                var login = new ClientHandshakePacketListenerImpl(connection, game, null, null, false, null,
+                    ignored -> {}, new LevelLoadTracker(), null);
+                connection.initiateServerboundPlayConnection(address.toString(), 0, login);
+                connection.send(new ServerboundHelloPacket(PROFILE.name(), PROFILE.id()));
+            });
+        } catch (Throwable e) {
+            if (opened != null) opened.disconnect(Component.literal("PLAN A failed to start"));
+            game.packetProcessor().close();
+            game.levelRenderer.close();
+            throw e;
+        }
+    }
+
+    static boolean supported(Minecraft display) {
+        var server = display.getSingleplayerServer();
+        return server != null && !server.isPublished() && display.player != null && display.level != null
+            && display.player.connection.getConnection().isMemoryConnection()
+            && !PROFILE.name().equalsIgnoreCase(display.getUser().getName());
+    }
+
+    boolean ready() {
+        return game.level != null && game.player != null && game.gameMode != null && game.player.connection.hasClientLoaded();
+    }
+
+    private boolean testJump;
+    void jumpForTest() { testJump = true; }
+
+    void tick() {
+        Scope.run(game, () -> {
+            if (Minecraft.getInstance() != game) throw new IllegalStateException("Lost client scope");
+            ((EventLoopAccess) game).schism$drain();
+            game.packetProcessor().processQueuedPackets();
+            if (game.level == null || game.player == null || game.gameMode == null) {
+                connection.tick();
+                return;
+            }
+            if (game.level.hasChunkAt(game.player.blockPosition())) {
+                var notify = game.player.connection.getPlayerCompiledSectionCallback();
+                if (notify != null) notify.run();
+            }
+            // MultiPlayerGameMode.tick advances its own Connection. Never tick the display connection here.
+            game.gameMode.tick();
+            if (host.isPaused()) return;
+            game.player.input = ownsMovement && host.gui.screen() == null ? keyboard : neutral;
+            if (testJump) {
+                testJump = false;
+                game.player.input = new ClientInput();
+                game.player.input.makeJump();
+            }
+            game.level.tickRateManager().tick();
+            game.level.update();
+            game.level.tickEntities();
+            game.level.tick(() -> true);
+            game.player.sendChanges();
+            connection.send(ServerboundClientTickEndPacket.INSTANCE);
+            game.gui.hud.tick(false);
+            game.gui.chatListener().tick();
+            ticks++;
+        });
+    }
+
+    void movement(boolean take) {
+        if (ownsMovement == take || host.player == null || (take && !ready())) return;
+        if (take) {
+            savedInput = host.player.input;
+            host.player.input = new ClientInput();
+            host.player.setSprinting(false);
+        } else {
+            if (savedInput != null) host.player.input = savedInput;
+            if (game.player != null) game.player.input = neutral;
+            savedInput = null;
+        }
+        ownsMovement = take;
+        KeyMapping.releaseAll();
+    }
+    boolean controllingGuest() { return ownsMovement; }
+
+    @Override public void close() {
+        if (closed) return;
+        closed = true;
+        movement(false);
+        Scope.run(game, () -> {
+            try {
+                if (connection.isConnected()) connection.disconnect(Component.literal("PLAN A guest left"));
+            } finally {
+                game.packetProcessor().close();
+                try { if (game.level != null) game.levelExtractor.setLevel(null); }
+                finally { game.levelRenderer.close(); }
+                game.level = null;
+                game.player = null;
+                game.gameMode = null;
+            }
+        });
+    }
+}

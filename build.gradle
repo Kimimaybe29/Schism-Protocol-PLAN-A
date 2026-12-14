@@ -1,0 +1,46 @@
+plugins { id 'net.fabricmc.fabric-loom' version '1.17.21' }
+group = 'dev.schism'
+version = '0.1.0+26.3'
+repositories { mavenCentral() }
+dependencies {
+    minecraft 'com.mojang:minecraft:26.3'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.166.2+26.3'
+}
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8'; options.release = 25 }
+processResources { filesMatching('fabric.mod.json') { expand version: project.version } }
+loom {
+    mods { schism_plan_a { sourceSet sourceSets.main } }
+    runs {
+        client {
+            client()
+            runDir 'run'
+            if (project.hasProperty('smoke')) {
+                runDir 'run-smoke'
+                vmArg '-Dschism.planA.smoke=true'
+                vmArg '-Xmx2048m'
+                programArgs '--username', 'SchismHost', '--width', '854', '--height', '480'
+            }
+        }
+    }
+}
+
+// A fresh, quiet dev run. Never write options in a regular player profile.
+if (project.hasProperty('smoke')) {
+    tasks.named('runClient') {
+        doFirst {
+            File prefs = project.file('run-smoke/options.txt')
+            prefs.parentFile.mkdirs()
+            if (!prefs.exists()) prefs.setText('''version:5023
+fullscreen:false
+onboardAccessibility:false
+pauseOnLostFocus:false
+soundCategory_master:0.0
+renderDistance:3
+simulationDistance:5
+maxFps:60
+''', 'UTF-8')
+        }
+    }
+}

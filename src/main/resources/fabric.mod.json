@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "schism_plan_a",
+  "version": "${version}",
+  "name": "Schism Protocol - PLAN A",
+  "description": "Experimental second Minecraft client inside a single integrated world.",
+  "environment": "client",
+  "entrypoints": { "client": ["dev.schism.plana.PlanA"] },
+  "mixins": ["schism-plan-a.mixins.json"],
+  "depends": {"fabricloader": ">=0.20.1", "minecraft": "26.3", "java": ">=25", "fabric-api": "*"}
+}
