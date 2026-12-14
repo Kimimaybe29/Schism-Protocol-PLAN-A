@@ -46,3 +46,17 @@ PLAN A 在 **同一个 JVM、同一个类加载器、一个窗口**里运行两�
 - [Smoke.java](src/main/java/dev/schism/plana/Smoke.java)：自然世界双玩家自动验收。
 
 渲染状态和后台更新方案参考 [Tandem](https://github.com/releaseofliability/tandem)，原作者 [MIT 声明](src/main/resources/Tandem-MIT.txt) 已保留。仓库不包含游戏文件、存档或账号资料。
+
+## 实机日志摘录（2026-12-14）
+
+Minecraft 26.3 / Fabric，Windows，默认 Overworld，种子 `20261214`。以下摘自本地 `build/soak-tested-game.log` 和 `build/soak-tested-gradle.log`；测试玩家 UUID 已替换为角色名，日志仅保留验收字段。
+
+```text
+04:24:20 [PLAN A] BLOCK server confirmed air, actor=host pos=(8,72,43) material=minecraft:snow
+04:24:27 [PLAN A] BLOCK server confirmed air, actor=guest pos=(-6,67,35) material=minecraft:snow
+04:26:24 [PLAN A] SOAK OK: seconds=126.6975275 switches=17 serverTicks=2535 hostTicks=2534 guestTicks=2534 hudChecks=9/9 inventoryChecks=9/9 two block actors verified
+04:26:25 [PLAN A] PASS: host still online after guest left, camera restored
+BUILD SUCCESSFUL in 2m 42s
+```
+
+期间出现一次访客的 `standing on air` 方块补发提示，未导致断线或游戏崩溃。
