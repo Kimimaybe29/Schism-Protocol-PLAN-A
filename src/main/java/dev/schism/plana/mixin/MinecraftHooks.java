@@ -28,7 +28,7 @@ abstract class MinecraftHooks {
         Minecraft self = (Minecraft) (Object) this;
         if (PlanA.followsGuest(self.player)) {
             // Do not let drop/use/attack/inventory apply to the host, or replay after switching.
-            for (var binding : self.options.keyMappings) while (binding.consumeClick()) {}
+            PlanA.guestActions(self);
             ci.cancel();
         }
     }

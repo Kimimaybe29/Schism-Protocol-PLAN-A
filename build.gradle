@@ -1,6 +1,6 @@
 plugins { id 'net.fabricmc.fabric-loom' version '1.17.21' }
 group = 'dev.schism'
-version = '0.1.0+26.3'
+version = '0.2.0+26.3'
 repositories { mavenCentral() }
 dependencies {
     minecraft 'com.mojang:minecraft:26.3'
@@ -20,7 +20,7 @@ loom {
                 runDir 'run-smoke'
                 vmArg '-Dschism.planA.smoke=true'
                 vmArg '-Xmx2048m'
-                programArgs '--username', 'SchismHost', '--width', '854', '--height', '480'
+                programArgs '--username', 'SchismHost', '--width', '854', '--height', '480', '--offlineDeveloperMode'
             }
         }
     }
@@ -49,7 +49,7 @@ maxFps:60
             if (!log.isFile() || log.lastModified() < startedMs)
                 throw new GradleException('Missing a fresh PLAN A game log')
             def lines = log.readLines('UTF-8').findAll { it.contains('[PLAN A]') }
-            if (!lines.any { it.contains('Physics OK:') } || !lines.any { it.contains('PASS:') }
+            if (!lines.any { it.contains('SOAK OK:') } || !lines.any { it.contains('PASS:') }
                     || lines.any { it.contains('FAIL') })
                 throw new GradleException('PLAN A runtime verification failed; see run-smoke/logs/latest.log')
         }

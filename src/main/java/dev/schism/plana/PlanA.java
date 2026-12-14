@@ -3,29 +3,37 @@ package dev.schism.plana;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.logging.LogUtils;
 import net.fabricmc.api.ClientModInitializer;
-import net.minecraft.client.player.LocalPlayer;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Gui;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.Hud;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
 
 public final class PlanA implements ClientModInitializer {
     static final Logger LOG = LogUtils.getLogger();
-    private static boolean enabled;
-    private static boolean lastJoin, lastControl;
+    private static boolean enabled, debugDown, debugSwitch;
     private static LocalPeer peer;
     private static Smoke smoke;
 
     @Override public void onInitializeClient() {
         enabled = true;
         if (Boolean.getBoolean("schism.planA.smoke") && FabricLoader.getInstance().isDevelopmentEnvironment()
-                && "run-smoke".equals(FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize().getFileName().toString()))
+                && "run-smoke".equals(FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize().getFileName().toString())) {
             smoke = new Smoke();
-        LOG.info("[PLAN A] Fabric client loaded; F8 guest, F9 movement. Dev smoke={}", smoke != null);
+            smoke.register();
+        }
+        LOG.info("[PLAN A] Fabric loaded. Ctrl+F6 manage, F6 select, Z cycle; smoke={}", smoke != null);
     }
 
-    private static void message(Minecraft host, String text) {
-        host.gui.hud.setOverlayMessage(Component.literal("PLAN A: " + text), false);
+    static void message(Minecraft host, String text) {
+        var ui = (peer != null && peer.controllingGuest()) ? peer.game.gui : host.gui;
+        ui.hud.setOverlayMessage(Component.literal("PLAN A: " + text), false);
         LOG.info("[PLAN A] {}", text);
     }
 
@@ -40,7 +48,6 @@ public final class PlanA implements ClientModInitializer {
         if (!enabled) return;
         try {
             if (smoke != null) smoke.advance(host, peer);
-            else if (host.player != null && host.level != null) hotkeys(host);
             if (peer == null) return;
             if (!LocalPeer.supported(host) || !peer.stillAttached() || !peer.connection.isConnected()) {
                 stop();
@@ -49,7 +56,7 @@ public final class PlanA implements ClientModInitializer {
             }
             boolean ready = peer.ready();
             peer.tick();
-            if (!ready && peer.ready()) message(host, "Guest connected. F9: transfer movement.");
+            if (!ready && peer.ready()) message(host, "Guest connected. Z cycles players.");
         } catch (Exception | LinkageError e) {
             LOG.error("[PLAN A] Local guest failed", e);
             stop();
@@ -58,30 +65,112 @@ public final class PlanA implements ClientModInitializer {
         }
     }
 
-    private static void hotkeys(Minecraft host) throws ReflectiveOperationException {
-        boolean join = InputConstants.isKeyDown(InputConstants.KEY_F8);
-        boolean control = InputConstants.isKeyDown(InputConstants.KEY_F9);
-        boolean allow = host.isWindowActive() && host.gui.screen() == null;
-        boolean joinNow = join && !lastJoin && allow;
-        boolean controlNow = control && !lastControl && allow;
-        lastJoin = join;
-        lastControl = control;
-        if (joinNow) {
-            if (peer != null) { stop(); message(host, "Guest removed"); }
-            else if (LocalPeer.supported(host)) start(host);
-            else message(host, "Open an unpublished singleplayer world first");
-        } else if (controlNow && peer != null && peer.ready()) {
-            if (!peer.controllingGuest() && peer.observer() == null) {
-                message(host, "Guest not visible. Move closer in the same dimension.");
-                return;
+    public static boolean key(Minecraft host, int action, KeyEvent event) {
+        if (!enabled || host.player == null || Scope.current() != null) return false;
+        int k = event.key();
+        if (k == InputConstants.KEY_F3) {
+            if (action == 1) debugDown = true;
+            if (action == 0) {
+                debugDown = false;
+                if (debugSwitch) {
+                    debugSwitch = false;
+                    choose(host, !guestSelected(host));
+                    return true;
+                }
             }
-            peer.movement(!peer.controllingGuest());
-            message(host, peer.controllingGuest() ? "Guest: movement + camera. F9 to return." : "Host control");
         }
+        if (action != 1) return false;
+        if (k == InputConstants.KEY_F6 && host.gui.screen() == null) {
+            if (debugDown && peer != null && peer.ready()) {
+                debugSwitch = true;
+                return true;
+            }
+            boolean manager = event.hasControlDown();
+            if (manager || (peer != null && peer.ready())) host.gui.setScreen(new PlayerSelection(host, manager));
+            else message(host, "No guest. Ctrl+F6 opens the manager.");
+            return true;
+        }
+        if (k == InputConstants.KEY_Z && host.gui.screen() == null) {
+            choose(host, !guestSelected(host));
+            return true;
+        }
+        return false;
+    }
+
+    static boolean present() { return peer != null; }
+    static boolean guestSelected(Minecraft host) { return peer != null && host == peer.host && peer.controllingGuest(); }
+
+    static void manage(Minecraft host) {
+        if (peer != null) {
+            stop();
+            message(host, "Guest removed.");
+        } else if (!LocalPeer.supported(host)) message(host, "Open an unpublished singleplayer world first.");
+        else {
+            try { start(host); }
+            catch (Exception | LinkageError e) {
+                LOG.error("[PLAN A] Could not start guest", e);
+                message(host, "Could not start guest; see latest.log");
+            }
+        }
+    }
+
+    static void choose(Minecraft host, boolean guest) {
+        if (peer == null || !peer.ready()) return;
+        if (guest && peer.observer() == null) {
+            message(host, "Guest not visible; get closer in the same dimension.");
+            return;
+        }
+        boolean before = peer.controllingGuest();
+        peer.movement(guest);
+        if (before != peer.controllingGuest()) message(host, guest ? "Controlling guest" : "Controlling host");
     }
 
     public static boolean followsGuest(LocalPlayer player) {
         return player != null && peer != null && peer.controllingGuest() && player == peer.host.player;
+    }
+
+    public static void guestActions(Minecraft host) {
+        if (!guestSelected(host) || !peer.ready()) return;
+        var player = peer.game.player;
+        if (host.options.keyInventory.consumeClick()) openGuestInventory(host);
+        for (int i = 0; i < host.options.keyHotbarSlots.length; i++) {
+            if (host.options.keyHotbarSlots[i].consumeClick() && host.gui.screen() == null)
+                player.getInventory().setSelectedSlot(i);
+        }
+        // Guest owns selected controls. Do not leak any other actions to the unattended host.
+        for (var binding : host.options.keyMappings) while (binding.consumeClick()) {}
+    }
+
+    static void openGuestInventory(Minecraft host) {
+        if (!guestSelected(host) || host.gui.screen() != null) return;
+        var active = peer;
+        // Construct under the correct Minecraft singleton so the real Screen stores the guest, not host.
+        var screen = new InventoryScreen[1];
+        Scope.run(active.game, () -> screen[0] = new InventoryScreen(active.game.player));
+        active.inventory = screen[0];
+        host.gui.setScreen(screen[0]);
+    }
+
+    public static boolean closeGuestInventory(Gui gui) {
+        var p = peer;
+        if (p == null || p.game.gui != gui || p.inventory == null || p.host.gui.screen() != p.inventory) return false;
+        p.inventory = null;
+        p.host.gui.setScreen(null);
+        return true;
+    }
+
+    public static void drawHud(Gui gui, Hud original, GuiGraphicsExtractor graphics, DeltaTracker time) {
+        var p = peer;
+        if (p == null || p.host.gui != gui || !p.controllingGuest() || !p.ready()) {
+            original.extractRenderState(graphics, time);
+            return;
+        }
+        // Extract the guest's own HUD into the one host window's normal render queue.
+        Scope.run(p.game, () -> p.game.gui.hud.extractRenderState(graphics, time));
+    }
+
+    public static void updateHudProof(Minecraft owner, Hud hud) {
+        if (smoke != null && owner.player != null) smoke.drawn(owner, hud);
     }
 
     public static void turn(LocalPlayer hostPlayer, double dx, double dy) {
@@ -90,9 +179,17 @@ public final class PlanA implements ClientModInitializer {
         if (guest.ready()) Scope.run(guest.game, () -> guest.game.player.turn(dx, dy));
     }
 
+    public static void scroll(Minecraft host, double y) {
+        if (!guestSelected(host) || !peer.ready() || host.gui.screen() != null || y == 0.0) return;
+        var inv = peer.game.player.getInventory();
+        inv.setSelectedSlot(Math.floorMod(inv.getSelectedSlot() - (y > 0 ? 1 : -1), inv.getSelectionSize()));
+    }
+
     public static void stop() {
         var old = peer;
-        peer = null;
         if (old != null) old.close();
+        peer = null;
+        debugDown = false;
+        debugSwitch = false;
     }
 }

@@ -3,6 +3,6 @@
   "minVersion": "0.8",
   "package": "dev.schism.plana.mixin",
   "plugin": "dev.schism.plana.SecondaryConstructor",
-  "client": ["MinecraftHooks", "GuiHooks", "RenderStateAccess", "EventLoopAccess", "MouseHooks", "LocalPlayerHooks"],
+  "client": ["MinecraftHooks", "GuiHooks", "RenderStateAccess", "EventLoopAccess", "MouseHooks", "LocalPlayerHooks", "KeyHooks", "HudHooks"],
   "injectors": {"defaultRequire": 1}
 }

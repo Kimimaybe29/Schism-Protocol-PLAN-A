@@ -12,6 +12,10 @@ import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.KeyboardInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.network.Connection;
@@ -32,6 +36,8 @@ final class LocalPeer implements AutoCloseable {
     private Entity watched;
     private ClientInput savedInput;
     private boolean ownsMovement;
+    InventoryScreen inventory;
+    private boolean breaking;
     private boolean closed;
     int ticks;
 
@@ -90,9 +96,6 @@ final class LocalPeer implements AutoCloseable {
         return replica != null && !replica.isRemoved() && PROFILE.id().equals(replica.getUUID()) ? replica : null;
     }
 
-    private boolean testJump;
-    void jumpForTest() { testJump = true; }
-
     void tick() {
         if (ownsMovement && (observer() != watched || host.getCameraEntity() != watched)) movement(false);
         Scope.run(game, () -> {
@@ -113,13 +116,10 @@ final class LocalPeer implements AutoCloseable {
             game.player.input = ownsMovement && host.gui.screen() == null ? keyboard : neutral;
             game.level.tickRateManager().tick();
             game.level.update();
-            // A dev smoke jump goes through the same KeyboardInput as a physical key press.
-            if (testJump) host.options.keyJump.setDown(true);
-            try { game.level.tickEntities(); }
-            finally {
-                if (testJump) host.options.keyJump.setDown(false);
-                testJump = false;
-            }
+            game.level.tickEntities();
+            if (ownsMovement && host.gui.screen() == null && host.options.keyAttack.isDown())
+                attack();
+            else endAttack();
             game.level.tick(() -> true);
             game.player.sendChanges();
             connection.send(ServerboundClientTickEndPacket.INSTANCE);
@@ -127,6 +127,25 @@ final class LocalPeer implements AutoCloseable {
             game.gui.chatListener().tick();
             ticks++;
         });
+    }
+
+    private void attack() {
+        if (!(game.player.pick(game.player.blockInteractionRange(), 1.0f, false) instanceof BlockHitResult hit)
+                || hit.getType() != HitResult.Type.BLOCK || game.level.getBlockState(hit.getBlockPos()).isAir()) {
+            endAttack();
+            return;
+        }
+        boolean acted = breaking
+            ? game.gameMode.continueDestroyBlock(hit.getBlockPos(), hit.getDirection())
+            : game.gameMode.startDestroyBlock(hit.getBlockPos(), hit.getDirection());
+        breaking = true;
+        if (acted) game.player.swing(InteractionHand.MAIN_HAND, game.player.getMainHandItem().getAttackAnimation(), false);
+    }
+
+    private void endAttack() {
+        if (!breaking) return;
+        breaking = false;
+        if (game.gameMode != null) game.gameMode.stopDestroyBlock();
     }
 
     void movement(boolean take) {
@@ -142,6 +161,9 @@ final class LocalPeer implements AutoCloseable {
             watched = replica;
             host.setCameraEntity(watched);
         } else {
+            if (inventory != null && host.gui.screen() == inventory) inventory.onClose();
+            inventory = null;
+            Scope.run(game, this::endAttack);
             if (savedInput != null) originalPlayer.input = savedInput;
             if (game.player != null) game.player.input = neutral;
             if (host.player != null && host.getCameraEntity() == watched) host.setCameraEntity(host.player);
