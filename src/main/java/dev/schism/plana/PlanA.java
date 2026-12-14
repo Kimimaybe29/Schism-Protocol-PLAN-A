@@ -3,6 +3,7 @@ package dev.schism.plana;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.logging.LogUtils;
 import net.fabricmc.api.ClientModInitializer;
+import net.minecraft.client.player.LocalPlayer;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
@@ -41,7 +42,7 @@ public final class PlanA implements ClientModInitializer {
             if (smoke != null) smoke.advance(host, peer);
             else if (host.player != null && host.level != null) hotkeys(host);
             if (peer == null) return;
-            if (!LocalPeer.supported(host) || !peer.connection.isConnected()) {
+            if (!LocalPeer.supported(host) || !peer.stillAttached() || !peer.connection.isConnected()) {
                 stop();
                 message(host, "Guest disconnected");
                 return;
@@ -70,9 +71,23 @@ public final class PlanA implements ClientModInitializer {
             else if (LocalPeer.supported(host)) start(host);
             else message(host, "Open an unpublished singleplayer world first");
         } else if (controlNow && peer != null && peer.ready()) {
+            if (!peer.controllingGuest() && peer.observer() == null) {
+                message(host, "Guest not visible. Move closer in the same dimension.");
+                return;
+            }
             peer.movement(!peer.controllingGuest());
-            message(host, peer.controllingGuest() ? "Movement: guest. Camera: host." : "Movement: host");
+            message(host, peer.controllingGuest() ? "Guest: movement + camera. F9 to return." : "Host control");
         }
+    }
+
+    public static boolean followsGuest(LocalPlayer player) {
+        return player != null && peer != null && peer.controllingGuest() && player == peer.host.player;
+    }
+
+    public static void turn(LocalPlayer hostPlayer, double dx, double dy) {
+        if (!followsGuest(hostPlayer)) { hostPlayer.turn(dx, dy); return; }
+        LocalPeer guest = peer;
+        if (guest.ready()) Scope.run(guest.game, () -> guest.game.player.turn(dx, dy));
     }
 
     public static void stop() {

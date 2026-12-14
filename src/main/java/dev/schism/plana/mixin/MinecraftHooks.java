@@ -23,6 +23,16 @@ abstract class MinecraftHooks {
         if (Scope.current() == null) PlanA.step((Minecraft) (Object) this);
     }
 
+    @Inject(method = "handleKeybinds", at = @At("HEAD"), cancellable = true)
+    private void plana$avoidHostActions(CallbackInfo ci) {
+        Minecraft self = (Minecraft) (Object) this;
+        if (PlanA.followsGuest(self.player)) {
+            // Do not let drop/use/attack/inventory apply to the host, or replay after switching.
+            for (var binding : self.options.keyMappings) while (binding.consumeClick()) {}
+            ci.cancel();
+        }
+    }
+
     @Inject(method = "setLevel", at = @At("HEAD"), cancellable = true)
     private void plana$privateLevel(ClientLevel level, CallbackInfo ci) {
         Minecraft self = (Minecraft) (Object) this;

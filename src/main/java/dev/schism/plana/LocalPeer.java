@@ -10,6 +10,9 @@ import net.minecraft.client.multiplayer.ClientHandshakePacketListenerImpl;
 import net.minecraft.client.multiplayer.LevelLoadTracker;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.KeyboardInput;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
@@ -24,6 +27,9 @@ final class LocalPeer implements AutoCloseable {
     final Connection connection;
     private final ClientInput neutral = new ClientInput();
     private final KeyboardInput keyboard;
+    private final LocalPlayer originalPlayer;
+    private final ClientLevel originalLevel;
+    private Entity watched;
     private ClientInput savedInput;
     private boolean ownsMovement;
     private boolean closed;
@@ -32,6 +38,8 @@ final class LocalPeer implements AutoCloseable {
     LocalPeer(Minecraft display) throws ReflectiveOperationException {
         if (!supported(display)) throw new IllegalStateException("Requires a private, unpublished singleplayer world");
         host = display;
+        originalPlayer = host.player;
+        originalLevel = host.level;
         var user = new User(PROFILE.name(), PROFILE.id(), "local", Optional.empty(), Optional.empty());
         game = Minecraft.class.getConstructor(Minecraft.class, User.class).newInstance(host, user);
         keyboard = new KeyboardInput(host.options);
@@ -72,10 +80,21 @@ final class LocalPeer implements AutoCloseable {
         return game.level != null && game.player != null && game.gameMode != null && game.player.connection.hasClientLoaded();
     }
 
+    boolean stillAttached() {
+        return host.player == originalPlayer && host.level == originalLevel;
+    }
+
+    Entity observer() {
+        if (!ready() || !stillAttached()) return null;
+        var replica = host.level.getEntity(game.player.getId());
+        return replica != null && !replica.isRemoved() && PROFILE.id().equals(replica.getUUID()) ? replica : null;
+    }
+
     private boolean testJump;
     void jumpForTest() { testJump = true; }
 
     void tick() {
+        if (ownsMovement && (observer() != watched || host.getCameraEntity() != watched)) movement(false);
         Scope.run(game, () -> {
             if (Minecraft.getInstance() != game) throw new IllegalStateException("Lost client scope");
             ((EventLoopAccess) game).schism$drain();
@@ -92,14 +111,15 @@ final class LocalPeer implements AutoCloseable {
             game.gameMode.tick();
             if (host.isPaused()) return;
             game.player.input = ownsMovement && host.gui.screen() == null ? keyboard : neutral;
-            if (testJump) {
-                testJump = false;
-                game.player.input = new ClientInput();
-                game.player.input.makeJump();
-            }
             game.level.tickRateManager().tick();
             game.level.update();
-            game.level.tickEntities();
+            // A dev smoke jump goes through the same KeyboardInput as a physical key press.
+            if (testJump) host.options.keyJump.setDown(true);
+            try { game.level.tickEntities(); }
+            finally {
+                if (testJump) host.options.keyJump.setDown(false);
+                testJump = false;
+            }
             game.level.tick(() -> true);
             game.player.sendChanges();
             connection.send(ServerboundClientTickEndPacket.INSTANCE);
@@ -110,14 +130,22 @@ final class LocalPeer implements AutoCloseable {
     }
 
     void movement(boolean take) {
-        if (ownsMovement == take || host.player == null || (take && !ready())) return;
+        if (ownsMovement == take) return;
         if (take) {
-            savedInput = host.player.input;
-            host.player.input = new ClientInput();
-            host.player.setSprinting(false);
+            var replica = observer();
+            if (replica == null || host.getCameraEntity() != originalPlayer) return;
+            savedInput = originalPlayer.input;
+            originalPlayer.input = new ClientInput();
+            originalPlayer.setSprinting(false);
+            host.gameMode.stopDestroyBlock();
+            if (originalPlayer.isUsingItem()) host.gameMode.releaseUsingItem(originalPlayer);
+            watched = replica;
+            host.setCameraEntity(watched);
         } else {
-            if (savedInput != null) host.player.input = savedInput;
+            if (savedInput != null) originalPlayer.input = savedInput;
             if (game.player != null) game.player.input = neutral;
+            if (host.player != null && host.getCameraEntity() == watched) host.setCameraEntity(host.player);
+            watched = null;
             savedInput = null;
         }
         ownsMovement = take;

@@ -17,7 +17,8 @@ final class Smoke {
     private final AtomicReference<Sample> result = new AtomicReference<>();
     private record Sample(double height, boolean grounded, int tick, int players) {}
     private int steps, phase, guestTicks, lastServerTick, initialHostAge;
-    private double base, peak;
+    private double base, peak, hostStartY;
+    private int detachedAt;
     private boolean finished;
     private long deadline;
 
@@ -55,6 +56,15 @@ final class Smoke {
             phase = 2;
             return;
         }
+        if (phase == 5) {
+            require(peer == null && LocalPeer.supported(host), "guest did not disconnect cleanly");
+            if (steps - detachedAt < 15 || host.level.players().size() != 1) return;
+            require(host.getCameraEntity() == host.player && host.player.connection.getConnection().isConnected(),
+                "host lost the camera or disconnected");
+            PlanA.LOG.info("[PLAN A] PASS: host still active after guest left; camera restored");
+            finish(host);
+            return;
+        }
         require(peer != null, "unexpected disconnect");
         if (!peer.ready()) return;
         var server = host.getSingleplayerServer();
@@ -67,7 +77,7 @@ final class Smoke {
         if (s == null || s.tick == lastServerTick || s.players != 2) return;
         lastServerTick = s.tick;
         if (phase == 2) {
-            if (!s.grounded || !peer.game.player.onGround()) return;
+            if (!s.grounded || !peer.game.player.onGround() || !host.player.onGround() || peer.observer() == null) return;
             require(host.player != peer.game.player && host.level != peer.game.level && host.gameMode != peer.game.gameMode
                 && host.getConnection() != peer.game.getConnection() && host.player.connection.getConnection() != peer.connection
                 && peer.game.player.connection.getConnection() == peer.connection, "shared live client state");
@@ -75,14 +85,22 @@ final class Smoke {
             guestTicks = peer.ticks;
             initialHostAge = host.player.tickCount;
             peak = base = s.height;
+            hostStartY = host.player.getY();
             peer.movement(true);
+            require(host.getCameraEntity() == peer.observer() && peer.controllingGuest(), "guest camera");
+            float before = peer.game.player.getYRot();
+            float original = host.player.getYRot();
+            PlanA.turn(host.player, 12.0, 0.0);
+            require(peer.game.player.getYRot() != before && host.player.getYRot() == original, "look routing");
             peer.jumpForTest();
             PlanA.LOG.info("[PLAN A] Host + guest online; separate worlds, players & connections. Guest jumped from Y={}", base);
             phase = 3;
         } else if (phase == 3) {
+            require(Math.abs(host.player.getY() - hostStartY) < 0.05, "host also moved");
             peak = Math.max(peak, s.height);
             if (peak - base > 0.4) {
                 peer.movement(false);
+                require(host.getCameraEntity() == host.player, "camera not restored");
                 phase = 4;
                 PlanA.LOG.info("[PLAN A] Movement returned to host in midair: server Y={}", peak);
             }
@@ -91,9 +109,11 @@ final class Smoke {
             if (!s.grounded || Math.abs(s.height - base) > 0.1 || !peer.game.player.onGround()
                     || Math.abs(peer.game.player.getY() - s.height) > 0.1 || peer.ticks - guestTicks < 18) return;
             require(host.player.tickCount > initialHostAge && !peer.controllingGuest(), "host did not advance");
-            PlanA.LOG.info("[PLAN A] PASS: two real players, guest stayed connected and landed; base={} peak={} final={} ticks={}",
+            PlanA.LOG.info("[PLAN A] Physics OK: two real players, guest stayed connected and landed; base={} peak={} final={} ticks={}",
                 base, peak, s.height, peer.ticks - guestTicks);
-            finish(host);
+            PlanA.stop();
+            detachedAt = steps;
+            phase = 5;
         }
     }
 

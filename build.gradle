@@ -29,7 +29,9 @@ loom {
 // A fresh, quiet dev run. Never write options in a regular player profile.
 if (project.hasProperty('smoke')) {
     tasks.named('runClient') {
+        def startedMs = 0L
         doFirst {
+            startedMs = System.currentTimeMillis()
             File prefs = project.file('run-smoke/options.txt')
             prefs.parentFile.mkdirs()
             if (!prefs.exists()) prefs.setText('''version:5023
@@ -41,6 +43,15 @@ renderDistance:3
 simulationDistance:5
 maxFps:60
 ''', 'UTF-8')
+        }
+        doLast {
+            File log = project.file('run-smoke/logs/latest.log')
+            if (!log.isFile() || log.lastModified() < startedMs)
+                throw new GradleException('Missing a fresh PLAN A game log')
+            def lines = log.readLines('UTF-8').findAll { it.contains('[PLAN A]') }
+            if (!lines.any { it.contains('Physics OK:') } || !lines.any { it.contains('PASS:') }
+                    || lines.any { it.contains('FAIL') })
+                throw new GradleException('PLAN A runtime verification failed; see run-smoke/logs/latest.log')
         }
     }
 }
